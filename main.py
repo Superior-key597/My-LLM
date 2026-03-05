@@ -1,6 +1,4 @@
 import numpy as np
-import math
-import random
 import matplotlib.pyplot as plt
 from collections import Counter
 import re
@@ -67,10 +65,15 @@ def embed_text(text):
     
     return embedding_matrix[all_ids]
 
+def softmax_2d(zs):
+    zs -= np.max(zs, axis=-1, keepdims=True)
+    exp_z = np.exp(zs)
+    return exp_z / np.sum(exp_z, axis=-1, keepdims=True)
+
 def attention(Q, K, V):
     dk = Q.shape[-1]
     scores = Q @ K.T / np.sqrt(dk)
-    weights = softmax(scores)
+    weights = softmax_2d(scores)
     return weights @ V
 
 def transformer_encoder(x, Wq, Wk, Wv, Wff1, bff1, Wff2, bff2):
@@ -124,69 +127,72 @@ for word in corpus:
 embedding_dim = 8
 embedding_matrix = np.random.uniform(-0.1, 0.1, size=(vocab_size, embedding_dim))
 
-user_text = "music and drama"
-x = embed_text(user_text)
-
 context_size = 8
 X = []
-Y =[]
+Y = []
 
 for i in range(len(token_ids) - context_size):
     X.append(token_ids[i:i + context_size])
     Y.append(token_ids[i + context_size])
 
 np.random.seed(42)
-input_size = embedding_dim
-hidden_size = 8
+d_model = embedding_dim
+
+Wq = he_uniform(d_model, d_model)
+Wk = he_uniform(d_model, d_model)
+Wv = he_uniform(d_model, d_model)
+Wff1_trans = he_uniform(d_model, d_model * 2)
+bff1_trans = np.zeros(d_model * 2)
+Wff2_trans = he_uniform(d_model * 2, d_model)
+bff2_trans = np.zeros(d_model)
+
 output_size = vocab_size
-lr = 0.1
-epochs = 1500
+hidden_size = 16
+lr = 0.01
+epochs = 50
 
-target = np.array([1, 0, 0])
-
-W1 = he_uniform(input_size, 3); b1 = np.zeros(3)
-W2 = he_uniform(3, 8); b2 = np.zeros(8)
-W3 = he_uniform(8, 6); b3 = np.zeros(6)
-W4 = he_uniform(6, output_size); b4 = np.zeros(output_size)
+W1 = he_uniform(d_model, hidden_size); b1 = np.zeros(hidden_size)
+W2 = he_uniform(hidden_size, output_size); b2 = np.zeros(output_size)
 
 losses = []
 
 for epoch in range(1, epochs + 1):
+    epoch_loss = 0
 
-    z1 = W1.dot(x) + b1; a1 = relu(z1)
-    z2 = W2.dot(a1) + b2; a2 = relu(z2)
-    z3 = W3.dot(a2) + b3; a3 = relu(z3)
-    z4 = W4.dot(a3) + b4; y_hat = softmax(z4)
+    for i in range(min(50, len(X))):
 
-    loss = cross_entropy(y_hat, target)
-    losses.append(loss)
+        seq_ids = X[i]
+        target_id = Y[i]
 
-    delta_output = y_hat - target
-    dW4 = np.outer(delta_output, a3); db4 = delta_output
+        target_vec = np.zeros(vocab_size)
+        target_vec[target_id] = 1.0
 
-    delta3 = W4.T.dot(delta_output) * relu_derivative(z3)
-    dW3 = np.outer(delta3, a2); db3 = delta3
+        x_seq = embedding_matrix[seq_ids]
 
-    delta2 = W3.T.dot(delta3) * relu_derivative(z2)
-    dW2 = np.outer(delta2, a1); db2 = delta2
+        enc_out = transformer_encoder(x_seq, Wq, Wk, Wv, Wff1_trans, bff1_trans, Wff2_trans, bff2_trans)
 
-    delta1 = W2.T.dot(delta2) * relu_derivative(z1)
-    dW1 = np.outer(delta1, x); db1 = delta1
+        mlp_input = enc_out[-1]
 
-    W4 -= lr * dW4; b4 -= lr * db4
-    W3 -= lr * dW3; b3 -= lr * db3
-    W2 -= lr * dW2; b2 -= lr * db2
-    W1 -= lr * dW1; b1 -= lr * db1
+        z1 = W1.dot(mlp_input) + b1; a1 = relu(z1)
+        z2 = W2.dot(a1) + b2;  y_hat = softmax_2d(np.expand_dims(z2, axis=0))[0]
 
-    if epoch % 100 == 0 or epoch == 1:
-        print(f"Epoch {epoch:4d} | Loss: {loss:.8f} | Output: {[round(p,4) for p in y_hat]}")
+        loss = cross_entropy(y_hat, target_vec)
+        epoch_loss += loss
 
-print("Inputs:", x)
-print("Output layer weights:", W2)
-print("Raw output scores (z2):", z2)
-print("Softmax probabilities:", y_hat)
-print("Target:", target)
-print("Cross-entropy loss:", loss)
+        delta_output = y_hat - target_vec
+        dW2 = np.outer(delta_output, a1); db2 = delta_output
+
+        delta1 = W2.T.dot(delta_output) * relu_derivative(z1)
+        dW1 = np.outer(delta1, mlp_input); db1 = delta1
+
+        W2 -= lr * dW2; b2 -= lr * db2
+        W1 -= lr * dW1; b1 -= lr * db1
+
+    avg_loss = epoch_loss / 50
+    losses.append(avg_loss)
+
+    if epoch % 5 == 0 or epoch == 1:
+        print(f"Epoch {epoch:4d} | Avg Loss: {avg_loss:.4f}")
 
 plt.figure(figsize=(6, 4))
 plt.plot(losses)
